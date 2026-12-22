@@ -60,7 +60,8 @@ class OrderSanitizer
 
     public function __construct(
         private readonly TrackingUrlResolver $trackingUrlResolver,
-        private readonly PriceCurrencyInterface $priceCurrency
+        private readonly PriceCurrencyInterface $priceCurrency,
+        private readonly StaffProductLookup $staffProductLookup
     ) {}
 
     /**
@@ -107,6 +108,165 @@ class OrderSanitizer
         $base['items'] = $items;
         $base['tracking'] = $this->extractTracking($order);
         return $base;
+    }
+
+    /**
+     * Response shape for the team-member order view (GET /idea89/staff/order,
+     * docs/live-chat/staff-order-endpoint.md). Separate from sanitize() on
+     * purpose: the shopper widget depends on that output, and this one adds
+     * SKUs, prices, history and the email/postcode match flags.
+     *
+     * Still never returned: email, names, addresses, postcode, phone, payment
+     * data, customer account fields, comments (status history comments are
+     * skipped; only the status and its date are read).
+     *
+     * @param ?string $emailHash sha256 hex of lowercase(trim(email)) the customer gave in chat
+     * @param ?string $shipHash  sha256 hex of the normalised postcode the customer gave in chat
+     * @return array<string, mixed>
+     */
+    public function sanitizeForStaff(
+        OrderInterface $order,
+        ?string $emailHash,
+        ?string $shipHash,
+        ?string $adminUrl
+    ): array {
+        $currency = (string) $order->getOrderCurrencyCode();
+        $status = (string) $order->getStatus();
+        $createdAt = (string) $order->getCreatedAt();
+
+        $items = [];
+        foreach ($order->getAllVisibleItems() as $item) {
+            /** @var OrderItemInterface $item */
+            $productId = (int) $item->getProductId();
+            $product = $this->staffProductLookup->find($productId);
+            $qty = (float) $item->getQtyOrdered();
+            $items[] = [
+                'name' => (string) $item->getName(),
+                'sku' => (string) $item->getSku(),
+                'qty' => floor($qty) === $qty ? (int) $qty : $qty,
+                'price_formatted' => $this->money($item->getPrice(), $currency),
+                'row_total_formatted' => $this->money($item->getRowTotal(), $currency),
+                'product_id' => $productId > 0 ? (string) $productId : null,
+                'url' => $product['url'],
+                'image' => $product['image'],
+            ];
+        }
+
+        $discount = $order->getDiscountAmount();
+        $discountFormatted = is_numeric($discount) && abs((float) $discount) > 0.00001
+            ? $this->money(-abs((float) $discount), $currency)
+            : null;
+
+        return [
+            'increment_id' => (string) $order->getIncrementId(),
+            'status' => self::mapStatus($status),
+            'status_label' => (string) ($order->getStatusLabel() ?: ucfirst($status)),
+            'placed_at' => $createdAt !== '' ? gmdate('c', (int) strtotime($createdAt)) : null,
+            'currency' => $currency,
+            'subtotal_formatted' => $this->money($order->getSubtotal(), $currency),
+            'shipping_formatted' => $this->money($order->getShippingAmount(), $currency),
+            'discount_formatted' => $discountFormatted,
+            'total_formatted' => $this->formatTotal($order),
+            'shipping_method' => (string) ($order->getShippingDescription() ?? ''),
+            'items' => $items,
+            'tracking' => $this->extractTracking($order),
+            'history' => $this->extractStatusHistory($order),
+            'email_match' => $this->emailMatch($order, $emailHash),
+            'ship_match' => $this->shipMatch($order, $shipHash),
+            'admin_url' => $adminUrl,
+        ];
+    }
+
+    /**
+     * Status changes only, oldest first, at most 20. Comments are never read.
+     *
+     * @return array<int, array{status_label:string,at:?string}>
+     */
+    private function extractStatusHistory(OrderInterface $order): array
+    {
+        $rows = [];
+        foreach ($order->getStatusHistories() ?? [] as $entry) {
+            $code = (string) $entry->getStatus();
+            if ($code === '') {
+                continue;
+            }
+            $created = (string) $entry->getCreatedAt();
+            $ts = $created !== '' ? (int) strtotime($created) : 0;
+            $rows[] = ['code' => $code, 'ts' => $ts];
+        }
+        usort($rows, static fn (array $a, array $b): int => $a['ts'] <=> $b['ts']);
+
+        $history = [];
+        $previous = null;
+        foreach ($rows as $row) {
+            if ($row['code'] === $previous) {
+                continue; // a comment on the same status, not a change
+            }
+            $previous = $row['code'];
+            $history[] = [
+                'status_label' => $this->statusLabel($order, $row['code']),
+                'at' => $row['ts'] > 0 ? gmdate('c', $row['ts']) : null,
+            ];
+        }
+        return array_slice($history, -20);
+    }
+
+    private function statusLabel(OrderInterface $order, string $code): string
+    {
+        if (method_exists($order, 'getConfig')) {
+            $label = $order->getConfig()->getStatusLabel($code);
+            if (is_string($label) && $label !== '') {
+                return $label;
+            }
+        }
+        return ucfirst(str_replace('_', ' ', $code));
+    }
+
+    private function emailMatch(OrderInterface $order, ?string $emailHash): string
+    {
+        if ($emailHash === null || $emailHash === '') {
+            return 'not_given';
+        }
+        $actual = hash('sha256', strtolower(trim((string) $order->getCustomerEmail())));
+        return hash_equals($actual, strtolower($emailHash)) ? 'yes' : 'no';
+    }
+
+    private function shipMatch(OrderInterface $order, ?string $shipHash): string
+    {
+        if ($shipHash === null || $shipHash === '') {
+            return 'not_given';
+        }
+        $address = $order->getShippingAddress();
+        if ($address === null) {
+            return 'not_given';
+        }
+        $postcode = self::normalisePostcode((string) $address->getPostcode());
+        if ($postcode === '') {
+            return 'not_given';
+        }
+        return hash_equals(hash('sha256', $postcode), strtolower($shipHash)) ? 'yes' : 'no';
+    }
+
+    /**
+     * Uppercase, everything but A-Z and 0-9 removed ("sw1a 1aa" -> "SW1A1AA").
+     */
+    public static function normalisePostcode(string $postcode): string
+    {
+        return (string) preg_replace('/[^A-Z0-9]/', '', strtoupper($postcode));
+    }
+
+    private function money(mixed $amount, string $currency): string
+    {
+        if (!is_numeric($amount)) {
+            return '';
+        }
+        return (string) $this->priceCurrency->format(
+            (float) $amount,
+            false,
+            PriceCurrencyInterface::DEFAULT_PRECISION,
+            null,
+            $currency
+        );
     }
 
     /**

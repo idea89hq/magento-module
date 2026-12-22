@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.3] - 2026-12-22
+
+### Added
+- **Your team can see an order in the IDEA89 Inbox.** When a customer gives an order
+  number in a live chat, a team member can open that order from the Inbox: status,
+  items with links to the product pages, totals, delivery method, tracking and status
+  history, plus whether the email and delivery postcode given in the chat match the
+  order. New endpoint `GET /idea89/staff/order?pass=`, read only. It answers only the
+  IDEA89 dashboard, with a pass that is signed with your signing secret, names one
+  order and lasts two minutes. It never returns names, addresses, email addresses,
+  phone numbers, payment details or order comments, gives the same "not found" for
+  every refusal, and allows 30 views per store per hour. Needs order tracking on and
+  the signing secret set (Stores > Configuration > IDEA89 > Personalization > Signing
+  Secret, created in the IDEA89 dashboard under Settings > Widget).
+
+### Fixed
+- **Products show their main image in the chat.** A product whose thumbnail was never set
+  synced with no image, so the assistant showed a placeholder, and a thumbnail set to a
+  different photo put that photo on the product card. The sync now takes the product's
+  main image, then its listing image, then its thumbnail, as the agentic commerce feed does
+  too. Run a full catalogue sync after upgrading to refresh existing products.
+
 ## [1.7.2] - 2026-11-26
 
 ### Fixed

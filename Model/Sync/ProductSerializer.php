@@ -321,11 +321,19 @@ class ProductSerializer
     public function getImageUrl(ProductInterface $product, string $baseUrl): ?string
     {
         /** @var \Magento\Catalog\Model\Product $product */
-        $image = $product->getData('thumbnail') ?? $product->getData('small_image');
-        if (!$image || $image === 'no_selection') {
-            return null;
+        // The main image, the one the product's own page shows, as Magento 1,
+        // WooCommerce and the GraphQL lookup use; then the listing image, then
+        // the thumbnail. An unset role is the string 'no_selection', not null,
+        // so each is checked in turn: the thumbnail used to come first and an
+        // unset one ended the search, syncing a product with a main image as
+        // having none (a placeholder in the chat) or as another photo.
+        foreach (['image', 'small_image', 'thumbnail'] as $role) {
+            $image = $product->getData($role);
+            if (is_string($image) && $image !== '' && $image !== 'no_selection') {
+                return $baseUrl . '/media/catalog/product' . $image;
+            }
         }
-        return $baseUrl . '/media/catalog/product' . $image;
+        return null;
     }
 
     /**
