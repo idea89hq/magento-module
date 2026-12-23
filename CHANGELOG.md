@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.4] - 2026-12-22
+
+### Fixed
+- **The staff order view's status history now ends at the order's current status.** It
+  could stop short, for example at Processing for an order that is Complete, because
+  a shipment that completes an order writes no history row.
+
 ## [1.7.3] - 2026-12-22
 
 ### Added

@@ -208,6 +208,18 @@ class OrderSanitizer
                 'at' => $row['ts'] > 0 ? gmdate('c', $row['ts']) : null,
             ];
         }
+        // Magento writes no history row for some changes (a shipment that
+        // completes the order), so the list could stop short of where the
+        // order is now. The current status closes it.
+        $current = (string) $order->getStatus();
+        if ($current !== '' && $current !== $previous) {
+            $updated = (string) $order->getUpdatedAt();
+            $ts = $updated !== '' ? (int) strtotime($updated) : 0;
+            $history[] = [
+                'status_label' => $this->statusLabel($order, $current),
+                'at' => $ts > 0 ? gmdate('c', $ts) : null,
+            ];
+        }
         return array_slice($history, -20);
     }
 

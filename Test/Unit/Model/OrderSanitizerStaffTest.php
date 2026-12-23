@@ -63,6 +63,7 @@ class OrderSanitizerStaffTest extends TestCase
         $order->method('getOrderCurrencyCode')->willReturn('GBP');
         $order->method('getStatus')->willReturn('complete');
         $order->method('getStatusLabel')->willReturn('Complete');
+        $order->method('getUpdatedAt')->willReturn('2026-12-04 08:00:00');
         $order->method('getCreatedAt')->willReturn('2026-12-01 10:20:30');
         $order->method('getIncrementId')->willReturn('100000023');
         $order->method('getSubtotal')->willReturn(30.0);
@@ -163,6 +164,19 @@ class OrderSanitizerStaffTest extends TestCase
         foreach ($out['history'] as $row) {
             $this->assertSame(['status_label', 'at'], array_keys($row));
         }
+    }
+
+    public function testHistoryEndsAtTheCurrentStatusWhenMagentoWroteNoRowForIt(): void
+    {
+        // A shipment completes the order without a history row: the list stopped at Processing.
+        $history = [
+            $this->history('pending', '2026-12-01 10:20:30'),
+            $this->history('processing', '2026-12-02 09:00:00'),
+        ];
+        $out = $this->sanitizer()->sanitizeForStaff($this->order(history: $history), null, null, null);
+
+        $this->assertSame(['Pending', 'Processing', 'Complete'], array_column($out['history'], 'status_label'));
+        $this->assertSame('2026-12-04T08:00:00+00:00', $out['history'][2]['at']);
     }
 
     public function testHistoryIsCappedAtTwenty(): void
